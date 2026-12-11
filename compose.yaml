@@ -2,9 +2,12 @@ services:
   selectel-billing-exporter:
     container_name: selectel-billing-exporter
     build: .
-    image: mxssl/selectel-billing-exporter:1.1.7
+    image: mxssl/selectel-billing-exporter:1.2.0
     ports:
       - "6789:80"
     restart: always
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
     environment:
-      TOKEN: селектел_api_токен
+      TOKEN: ${TOKEN:?Укажите Selectel API токен}

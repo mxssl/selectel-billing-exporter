@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1
-FROM alpine:3.24
+
+# Used by GoReleaser: the binary is built outside the image.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 WORKDIR /
-RUN <<EOF
-  apk add --no-cache ca-certificates
-EOF
 ARG TARGETPLATFORM
 COPY ${TARGETPLATFORM}/selectel-billing-exporter /app
-RUN chmod +x app
-CMD ["./app"]
+USER nonroot:nonroot
+EXPOSE 80
+ENTRYPOINT ["/app"]

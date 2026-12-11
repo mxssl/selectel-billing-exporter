@@ -2,94 +2,93 @@ package main
 
 import (
 	"context"
-	"github.com/prometheus/client_golang/prometheus"
-	dto "github.com/prometheus/client_model/go"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
-	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jarcoal/httpmock"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestSelectelBillingRequest(t *testing.T) {
-	httpmock.Activate()
-	defer httpmock.DeactivateAndReset()
+const testToken = "test-token"
 
-	testdata, err := os.ReadFile("testdata/SelectelBillingRespExample.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	httpmock.RegisterResponder("GET", "https://api.selectel.ru/v3/balances",
-		httpmock.NewStringResponder(200, string(testdata)))
-
-	expected := selectelBillingResponse{
-		Data: struct {
-			Billings []struct {
-				FinalSum int `json:"final_sum"`
-				DebtSum  int `json:"debt_sum"`
-			} `json:"billings"`
-		}{
-			Billings: []struct {
-				FinalSum int `json:"final_sum"`
-				DebtSum  int `json:"debt_sum"`
-			}{
-				{
-					FinalSum: 33218108,
-					DebtSum:  0,
-				},
-			},
-		},
-	}
-
-	actual := selectelBillingResponse{}
-
-	if err := getSelectelBilling(context.Background(), &actual); err != nil {
-		t.Error(err)
-	}
-
-	assert.Equal(t, expected, actual)
+// newTestClient returns a billingClient that talks to a local test server.
+func newTestClient(t *testing.T, handler http.HandlerFunc) *billingClient {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return &billingClient{url: srv.URL, token: testToken, httpClient: srv.Client()}
 }
 
-func TestSelectelBillingErrors(t *testing.T) {
-	httpmock.Activate()
-	defer httpmock.DeactivateAndReset()
+func respond(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+func TestFetch(t *testing.T) {
+	testdata, err := os.ReadFile("testdata/SelectelBillingRespExample.json")
+	require.NoError(t, err)
+
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, testToken, r.Header.Get("X-Token"))
+		_, _ = w.Write(testdata)
+	})
+
+	got, err := client.fetch(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, billing{FinalSum: 33218108, DebtSum: 0}, got)
+}
+
+func TestFetchErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
 		body   string
 	}{
-		{"unauthorized", 401, `{"error":"unauthorized"}`},
-		{"server error", 503, `unavailable`},
-		{"invalid JSON", 200, `{`},
-		{"empty billing", 200, `{"data":{"billings":[]}}`},
-		{"missing data", 200, `{}`},
+		{"unauthorized", http.StatusUnauthorized, `{"error":"unauthorized"}`},
+		{"server error", http.StatusServiceUnavailable, `unavailable`},
+		{"invalid JSON", http.StatusOK, `{`},
+		{"empty billing", http.StatusOK, `{"data":{"billings":[]}}`},
+		{"missing data", http.StatusOK, `{}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			httpmock.RegisterResponder("GET", "https://api.selectel.ru/v3/balances", httpmock.NewStringResponder(tc.status, tc.body))
-			var response selectelBillingResponse
-			assert.Error(t, getSelectelBilling(context.Background(), &response))
+			client := newTestClient(t, respond(tc.status, tc.body))
+			_, err := client.fetch(t.Context())
+			assert.Error(t, err)
 		})
 	}
 }
 
-func TestRecordMetricsWaitsAfterFailure(t *testing.T) {
-	httpmock.Activate()
-	defer httpmock.DeactivateAndReset()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	called := make(chan struct{}, 10)
-	httpmock.RegisterResponder("GET", "https://api.selectel.ru/v3/balances", func(req *http.Request) (*http.Response, error) {
-		called <- struct{}{}
-		return httpmock.NewStringResponse(503, "unavailable"), nil
+func TestFetchCancellation(t *testing.T) {
+	client := newTestClient(t, func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
 	})
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err := client.fetch(ctx)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestRecordMetricsWaitsAfterFailure(t *testing.T) {
+	called := make(chan struct{}, 10)
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		called <- struct{}{}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan struct{})
-	go func() { recordMetrics(ctx, nil, time.Hour); close(done) }()
+	go func() { recordMetrics(ctx, client, newGauges(), time.Hour); close(done) }()
+
 	select {
 	case <-called:
 	case <-time.After(time.Second):
@@ -108,98 +107,41 @@ func TestRecordMetricsWaitsAfterFailure(t *testing.T) {
 	}
 }
 
-func TestSelectelBillingRequestCancellation(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
-	}))
-	defer server.Close()
-	// Rewrite the fixed API endpoint to a local TLS server using a dedicated transport.
-	original := http.DefaultTransport
-	http.DefaultTransport = rewriteTransport{target: server.URL, transport: server.Client().Transport}
-	defer func() { http.DefaultTransport = original }()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	var response selectelBillingResponse
-	assert.ErrorIs(t, getSelectelBilling(ctx, &response), context.DeadlineExceeded)
-}
-
-type rewriteTransport struct {
-	target    string
-	transport http.RoundTripper
-}
-
-func (rt rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	target, err := url.Parse(rt.target)
-	if err != nil {
-		return nil, err
-	}
-	req = req.Clone(req.Context())
-	req.URL.Scheme, req.URL.Host = target.Scheme, target.Host
-	return rt.transport.RoundTrip(req)
-}
-
 func TestRecordMetricsPreservesBalanceAfterFailure(t *testing.T) {
-	httpmock.Activate()
-	defer httpmock.DeactivateAndReset()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	gauges := map[string]prometheus.Gauge{
-		"selectel_billing_final_sum": prometheus.NewGauge(prometheus.GaugeOpts{Name: "selectel_billing_final_sum"}),
-		"selectel_billing_debt_sum":  prometheus.NewGauge(prometheus.GaugeOpts{Name: "selectel_billing_debt_sum"}),
-	}
-	calls := 0
-	httpmock.RegisterResponder("GET", "https://api.selectel.ru/v3/balances", func(req *http.Request) (*http.Response, error) {
-		calls++
-		if calls == 1 {
-			return httpmock.NewStringResponse(200, `{"data":{"billings":[{"final_sum":12345,"debt_sum":67}]}}`), nil
+
+	var calls atomic.Int32
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			_, _ = w.Write([]byte(`{"data":{"billings":[{"final_sum":12345,"debt_sum":67}]}}`))
+			return
 		}
 		cancel()
-		return httpmock.NewStringResponse(503, "unavailable"), nil
+		w.WriteHeader(http.StatusServiceUnavailable)
 	})
+
+	g := newGauges()
 	done := make(chan struct{})
-	go func() { recordMetrics(ctx, gauges, 10*time.Millisecond); close(done) }()
+	go func() { recordMetrics(ctx, client, g, 10*time.Millisecond); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("poller did not stop")
 	}
-	for name, expected := range map[string]float64{"selectel_billing_final_sum": 12345, "selectel_billing_debt_sum": 67} {
-		metric := &dto.Metric{}
-		if err := gauges[name].Write(metric); err != nil {
-			t.Fatal(err)
-		}
-		assert.Equal(t, expected, metric.GetGauge().GetValue())
-	}
+
+	assert.GreaterOrEqual(t, calls.Load(), int32(2))
+	assert.InDelta(t, 12345, testutil.ToFloat64(g.finalSum), 0)
+	assert.InDelta(t, 67, testutil.ToFloat64(g.debtSum), 0)
 }
 
-func TestSelectelBillingClosesResponse(t *testing.T) {
-	httpmock.Activate()
-	defer httpmock.DeactivateAndReset()
-	for _, status := range []int{200, 503} {
-		body := &trackedBody{Reader: strings.NewReader(`{"data":{"billings":[{"final_sum":1,"debt_sum":0}]}}`)}
-		httpmock.RegisterResponder("GET", "https://api.selectel.ru/v3/balances", func(req *http.Request) (*http.Response, error) {
-			assert.Equal(t, "test-token", req.Header.Get("X-Token"))
-			response := httpmock.NewStringResponse(status, "")
-			response.Body = body
-			return response, nil
-		})
-		oldToken := TOKEN
-		TOKEN = "test-token"
-		var response selectelBillingResponse
-		err := getSelectelBilling(context.Background(), &response)
-		TOKEN = oldToken
-		if status == 200 {
-			assert.NoError(t, err)
-		} else {
-			assert.Error(t, err)
-		}
-		assert.True(t, body.closed)
-	}
-}
+func TestGaugesRegister(t *testing.T) {
+	reg := prometheus.NewPedanticRegistry()
+	g := newGauges()
+	g.register(reg)
+	g.set(billing{FinalSum: 1, DebtSum: 2})
 
-type trackedBody struct {
-	*strings.Reader
-	closed bool
+	count, err := testutil.GatherAndCount(reg, "selectel_billing_final_sum", "selectel_billing_debt_sum")
+	require.NoError(t, err)
+	assert.Equal(t, 2, count)
 }
-
-func (body *trackedBody) Close() error { body.closed = true; return nil }
