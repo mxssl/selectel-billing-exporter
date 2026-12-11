@@ -29,11 +29,11 @@ Prometheus exporter для получения информации по билл
 | Переменная окружения | Обязательная | По умолчанию | Описание                         |
 | -------------------- | ------------ | ------------ | -------------------------------- |
 | `TOKEN`              | да           | —            | API-токен Selectel               |
-| `LISTEN_ADDR`        | нет          | `0.0.0.0:80` | Адрес, на котором слушает HTTP-сервер |
+| `LISTEN_ADDR`        | нет          | `0.0.0.0:8080` | Адрес, на котором слушает HTTP-сервер |
 
 ## Как запустить
 
-Текущий релиз: [1.2.0](https://github.com/mxssl/selectel-billing-exporter/releases/tag/1.2.0).
+Текущий релиз: [1.3.0](https://github.com/mxssl/selectel-billing-exporter/releases/tag/1.3.0).
 Docker-образ и готовый бинарный файл предназначены для Linux amd64.
 
 Docker-образ собран на базе [distroless](https://github.com/GoogleContainerTools/distroless)
@@ -43,21 +43,21 @@ Docker-образ собран на базе [distroless](https://github.com/Goo
 ### Установка бинарного файла
 
 ```sh
-curl -fLO https://github.com/mxssl/selectel-billing-exporter/releases/download/1.2.0/selectel-billing-exporter-linux-amd64.tar.gz
-curl -fLO https://github.com/mxssl/selectel-billing-exporter/releases/download/1.2.0/checksums.txt
+curl -fLO https://github.com/mxssl/selectel-billing-exporter/releases/download/1.3.0/selectel-billing-exporter-linux-amd64.tar.gz
+curl -fLO https://github.com/mxssl/selectel-billing-exporter/releases/download/1.3.0/checksums.txt
 sha256sum --ignore-missing -c checksums.txt
 tar -xzf selectel-billing-exporter-linux-amd64.tar.gz
 sudo install -m 0755 selectel-billing-exporter /usr/local/bin/selectel-billing-exporter
 ```
 
-Задайте непустой `TOKEN` и запустите экспортер. Чтобы не требовались права на порт 80,
-укажите непривилегированный порт:
+Задайте непустой `TOKEN` и запустите экспортер:
 
 ```sh
-TOKEN='<ваш_Selectel_API_токен>' LISTEN_ADDR=':9100' selectel-billing-exporter
+TOKEN='<ваш_Selectel_API_токен>' selectel-billing-exporter
 ```
 
-Метрики будут доступны по адресу `http://localhost:9100/metrics`.
+Метрики будут доступны по адресу `http://localhost:8080/metrics`.
+Порт можно изменить переменной `LISTEN_ADDR`, например `LISTEN_ADDR=':9100'`.
 
 ### Запуск с помощью Docker Compose
 
@@ -66,9 +66,9 @@ TOKEN='<ваш_Selectel_API_токен>' LISTEN_ADDR=':9100' selectel-billing-ex
 ```yaml
 services:
   selectel_exporter:
-    image: mxssl/selectel-billing-exporter:1.2.0
+    image: mxssl/selectel-billing-exporter:1.3.0
     ports:
-      - "6789:80"
+      - "6789:8080"
     restart: always
     read_only: true
     security_opt:
@@ -94,7 +94,7 @@ docker compose logs
 
 Метрики доступны по url `your_ip:6789/metrics`.
 
-Для обновления существующей установки укажите тег `1.2.0` в `compose.yaml`
+Для обновления существующей установки укажите тег `1.3.0` в `compose.yaml`
 и повторите `docker compose pull && docker compose up -d`.
 
 ## Kubernetes
@@ -104,9 +104,6 @@ docker compose logs
 [Установка helm чарта](https://github.com/mxssl/helm-charts/tree/main/charts/selectel-billing-exporter)
 
 ### Создание манифестов вручную
-
-Не все среды выполнения разрешают непривилегированному пользователю слушать порт 80,
-поэтому в примере экспортер слушает порт 8080.
 
 ```yaml
 ---
@@ -139,13 +136,11 @@ spec:
           type: RuntimeDefault
       containers:
         - name: exporter
-          image: mxssl/selectel-billing-exporter:1.2.0
+          image: mxssl/selectel-billing-exporter:1.3.0
           ports:
             - name: metrics
               containerPort: 8080
           env:
-            - name: LISTEN_ADDR
-              value: ":8080"
             - name: TOKEN
               valueFrom:
                 secretKeyRef:
@@ -217,18 +212,27 @@ make build  # сборка бинарного файла
 docker build -t selectel-billing-exporter .
 ```
 
+## Обновление с версии 1.2.x
+
+- Порт по умолчанию изменен с `80` на `8080`, поэтому экспортеру больше не нужны
+  права на привилегированный порт. Обновите проброс портов (`6789:80` → `6789:8080`),
+  `containerPort`/`targetPort` в Kubernetes и адреса в конфигурации Prometheus,
+  если они указывают на порт контейнера напрямую. Чтобы сохранить старое поведение,
+  задайте `LISTEN_ADDR=0.0.0.0:80`.
+
 ## Обновление с версий 1.1.x
+
+Помимо изменений из раздела выше:
+
 
 - Docker-образ переведен с Alpine на distroless: внутри больше нет shell, `apk`,
   `wget` и `curl`, а процесс работает от пользователя `nonroot`. Healthcheck'и
   и команды вида `sh -c ...` внутри контейнера больше не сработают.
-- Пользователь `nonroot` может слушать порт 80 только если среда выполнения
-  разрешает непривилегированные порты (`net.ipv4.ip_unprivileged_port_start=0`).
-  Docker в сетевом режиме bridge делает это по умолчанию, а при `network_mode: host`,
-  `hostNetwork: true` в Kubernetes и в некоторых container runtime экспортер
-  завершится с ошибкой `bind: permission denied`. В этих случаях задайте
-  `LISTEN_ADDR` с портом выше 1024 (например `:8080`) или установите для пода
-  sysctl `net.ipv4.ip_unprivileged_port_start=0`.
+- Если задать `LISTEN_ADDR` с портом ниже 1024 (например `:80`), пользователь `nonroot`
+  сможет его слушать только если среда выполнения разрешает это
+  (`net.ipv4.ip_unprivileged_port_start=0`). Docker в режиме bridge делает это
+  по умолчанию, а при `network_mode: host`, `hostNetwork: true` и в некоторых
+  container runtime экспортер завершится с ошибкой `bind: permission denied`.
 - Точка входа образа — `/app` (`ENTRYPOINT`). Старое переопределение
   `command: ["./app"]` продолжает работать.
 - Добавлена переменная `LISTEN_ADDR` для смены адреса и порта.
