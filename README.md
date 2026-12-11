@@ -101,7 +101,40 @@ docker compose logs
 
 ### Helm
 
-[Установка helm чарта](https://github.com/mxssl/helm-charts/tree/main/charts/selectel-billing-exporter)
+Чарт версии `1.1.0` устанавливает экспортер `1.3.0`:
+
+```sh
+helm repo add mxssl https://mxssl.github.io/helm-charts
+helm repo update
+
+helm upgrade \
+  --install selectel-billing-exporter \
+  --create-namespace \
+  --namespace selectel-billing-exporter \
+  --set token='<ваш_Selectel_API_токен>' \
+  --version 1.1.0 \
+  mxssl/selectel-billing-exporter
+```
+
+Чтобы не передавать токен через values, создайте Secret заранее и укажите его имя:
+
+```sh
+kubectl -n selectel-billing-exporter create secret generic selectel-token \
+  --from-literal=token='<ваш_Selectel_API_токен>'
+
+helm upgrade --install selectel-billing-exporter mxssl/selectel-billing-exporter \
+  --namespace selectel-billing-exporter \
+  --version 1.1.0 \
+  --set existingSecret.name=selectel-token
+```
+
+По умолчанию чарт создает `ServiceMonitor`, поэтому в кластере должны быть установлены
+CRD Prometheus Operator. Если их нет, добавьте `--set metrics.enabled=false`.
+Внутри кластера метрики доступны по адресу
+`selectel-billing-exporter.selectel-billing-exporter.svc:80/metrics`.
+
+Все параметры чарта описаны в его
+[README](https://github.com/mxssl/helm-charts/tree/main/charts/selectel-billing-exporter).
 
 ### Создание манифестов вручную
 
@@ -219,11 +252,13 @@ docker build -t selectel-billing-exporter .
   `containerPort`/`targetPort` в Kubernetes и адреса в конфигурации Prometheus,
   если они указывают на порт контейнера напрямую. Чтобы сохранить старое поведение,
   задайте `LISTEN_ADDR=0.0.0.0:80`.
+- Пользователям helm нужно обновить чарт до версии `1.1.0`: старые версии чарта
+  ожидают порт 80. В чарте `1.1.0` токен хранится в Secret, а установка без
+  `token` или `existingSecret.name` завершается ошибкой.
 
 ## Обновление с версий 1.1.x
 
 Помимо изменений из раздела выше:
-
 
 - Docker-образ переведен с Alpine на distroless: внутри больше нет shell, `apk`,
   `wget` и `curl`, а процесс работает от пользователя `nonroot`. Healthcheck'и
