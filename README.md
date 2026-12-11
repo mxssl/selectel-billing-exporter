@@ -219,9 +219,16 @@ docker build -t selectel-billing-exporter .
 
 ## Обновление с версий 1.1.x
 
-- Docker-образ переведен с Alpine на distroless: внутри больше нет shell и `apk`,
-  а процесс работает от пользователя `nonroot`. Если вы запускали в контейнере
-  дополнительные команды, это больше не сработает.
+- Docker-образ переведен с Alpine на distroless: внутри больше нет shell, `apk`,
+  `wget` и `curl`, а процесс работает от пользователя `nonroot`. Healthcheck'и
+  и команды вида `sh -c ...` внутри контейнера больше не сработают.
+- Пользователь `nonroot` может слушать порт 80 только если среда выполнения
+  разрешает непривилегированные порты (`net.ipv4.ip_unprivileged_port_start=0`).
+  Docker в сетевом режиме bridge делает это по умолчанию, а при `network_mode: host`,
+  `hostNetwork: true` в Kubernetes и в некоторых container runtime экспортер
+  завершится с ошибкой `bind: permission denied`. В этих случаях задайте
+  `LISTEN_ADDR` с портом выше 1024 (например `:8080`) или установите для пода
+  sysctl `net.ipv4.ip_unprivileged_port_start=0`.
 - Точка входа образа — `/app` (`ENTRYPOINT`). Старое переопределение
   `command: ["./app"]` продолжает работать.
 - Добавлена переменная `LISTEN_ADDR` для смены адреса и порта.

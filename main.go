@@ -113,7 +113,7 @@ func main() {
 		}
 	}()
 
-	log.Printf("Экспортер готов принимать запросы от Prometheus на %s/metrics", listenAddr)
+	log.Printf("Экспортер слушает %s, метрики доступны по пути /metrics", listenAddr)
 
 	<-ctx.Done()
 
