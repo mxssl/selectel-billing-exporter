@@ -6,5 +6,5 @@ WORKDIR /
 ARG TARGETPLATFORM
 COPY ${TARGETPLATFORM}/selectel-billing-exporter /app
 USER nonroot:nonroot
-EXPOSE 80
+EXPOSE 8080
 ENTRYPOINT ["/app"]

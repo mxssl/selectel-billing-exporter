@@ -2,9 +2,9 @@ services:
   selectel-billing-exporter:
     container_name: selectel-billing-exporter
     build: .
-    image: mxssl/selectel-billing-exporter:1.2.0
+    image: mxssl/selectel-billing-exporter:1.3.0
     ports:
-      - "6789:80"
+      - "6789:8080"
     restart: always
     read_only: true
     security_opt:

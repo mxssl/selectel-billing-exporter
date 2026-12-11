@@ -20,7 +20,7 @@ import (
 
 const (
 	defaultAPIURL     = "https://api.selectel.ru/v3/balances"
-	defaultListenAddr = "0.0.0.0:80"
+	defaultListenAddr = "0.0.0.0:8080"
 	pollInterval      = time.Hour
 	requestTimeout    = 15 * time.Second
 	shutdownTimeout   = 5 * time.Second

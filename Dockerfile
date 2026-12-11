@@ -17,5 +17,5 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 WORKDIR /
 COPY --from=builder /out/app /app
 USER nonroot:nonroot
-EXPOSE 80
+EXPOSE 8080
 ENTRYPOINT ["/app"]
